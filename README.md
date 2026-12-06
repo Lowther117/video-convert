@@ -26,6 +26,7 @@ Originals are never touched. Subtitle and data tracks are dropped. Odd frame siz
 python app/convert_videos.py "<folder>"
 python app/convert_videos.py "<folder>" --crf 22    # smaller files (18 default, lower = better)
 python app/convert_videos.py "<folder>" --force     # redo files already in _Converted
+python app/convert_videos.py "<folder>" --best      # slower encode: smaller file, same look
 ```
 
 Needs Python 3.8+ and ffmpeg. If ffmpeg is not on the PATH the script fetches it once: on Windows the gyan.dev static build into `_ffmpeg\` next to the script; on Mac through Homebrew, falling back to a static build. No pip packages, standard library only. The Windows launcher installs Python with winget if it is missing.

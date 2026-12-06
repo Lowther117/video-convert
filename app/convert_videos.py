@@ -23,12 +23,12 @@ Usage
     python convert_videos.py "<folder>" --force    redo files already in _Converted
     python convert_videos.py "<folder>" --crf 20   quality knob (lower = better/bigger, 18 default)
     python convert_videos.py "<folder>" --best     slower x264 preset (smaller file, same look)
+    python convert_videos.py                       prompts for the folder path
 
 Size guard
     Re-encodes are capped at roughly twice the source video bitrate (H.264 needs about
     that much to match HEVC), so a low-bitrate file - CCTV, screen recordings - can't
     balloon to many times its original size. Progress shows %, ETA and projected size.
-    python convert_videos.py                       prompts for the folder path
 """
 
 import json
