@@ -13,10 +13,10 @@ fi
 if [[ -n "$1" ]]; then
     FOLDER="$1"
 else
-    read "FOLDER?Folder of videos to convert (drag it into this window, then Enter): "
+    read -r "FOLDER?Folder of videos to convert (drag it into this window, then Enter): "
+    FOLDER="${FOLDER%% }"      # strip trailing space left by Finder drag
+    FOLDER="${(Q)FOLDER}"      # undo the escaping a drag adds (spaces, brackets, apostrophes)
 fi
-FOLDER="${FOLDER%% }"      # strip trailing space left by Finder drag
-FOLDER="${FOLDER//\\ / }"  # unescape spaces from Finder drag
 
 python3 "$(dirname "$0")/convert_videos.py" "$FOLDER" "${@:2}"
 echo

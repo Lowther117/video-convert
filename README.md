@@ -12,7 +12,7 @@ It is not a blind re-encode. Each file is probed first:
 - H.264 video but the wrong audio (AC3, MP3, Opus, …) → video copied, audio re-encoded
 - anything else (HEVC, VP9, AV1, MPEG-2, WMV, DivX, 10-bit, MKV, AVI, …) → re-encoded at CRF 18
 
-Originals are never touched. Subtitle and data tracks are dropped. Odd frame sizes are rounded to even so the encoder does not refuse them. Re-running skips files already converted.
+Originals are never touched. Subtitle and data tracks are dropped. Odd frame sizes are rounded to even so the encoder does not refuse them. Re-running skips files already converted. Two files that differ only in their extension (`clip.mkv` and `clip.avi`) come out as `clip (mkv).mp4` and `clip (avi).mp4`, so neither replaces the other.
 
 ## Run
 

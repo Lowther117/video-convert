@@ -35,6 +35,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -308,9 +309,18 @@ def main():
         del args[i:i + 2]
     args = [a for a in args if not a.startswith("--")]
 
-    folder = Path(args[0]).expanduser() if args else None
+    # A path ending in a backslash, quoted on the Windows command line ("D:\Videos\"), arrives
+    # with the closing quote still on it.
+    folder = Path(args[0].rstrip('"')).expanduser() if args else None
     if folder is None:
-        folder = Path(input("Folder of videos to convert: ").strip().strip('"').strip("'")).expanduser()
+        raw = input("Folder of videos to convert: ").strip()
+        folder = Path(raw.strip('"').strip("'")).expanduser()
+        if not IS_WIN and not folder.is_dir() and "\\" in raw:
+            # dragged into a Mac Terminal window: spaces and brackets arrive backslash-escaped
+            try:
+                folder = Path(shlex.split(raw)[0]).expanduser()
+            except (ValueError, IndexError):
+                pass
     folder = folder.resolve()
     if not folder.is_dir():
         sys.exit(f"Not a folder: {folder}")
@@ -328,11 +338,20 @@ def main():
     print(f"\n{len(files)} video(s) found in {folder}")
     print(f"Output -> {out_root}\n")
 
+    # Two sources that differ only in extension (clip.mkv and clip.avi) would both become
+    # clip.mp4, and the second would be skipped as already done. Give each of those its own
+    # name instead: clip (mkv).mp4 and clip (avi).mp4.
+    targets = {}
+    for src in files:
+        targets.setdefault(str(src.relative_to(folder).with_suffix("")).lower(), []).append(src)
+
     done = remuxed = encoded = skipped = failed = 0
     t0 = time.time()
     for i, src in enumerate(files, 1):
         rel = src.relative_to(folder)
         dst = out_root / rel.with_suffix(".mp4")
+        if len(targets[str(rel.with_suffix("")).lower()]) > 1:
+            dst = dst.with_name(f"{rel.stem} ({rel.suffix.lstrip('.').lower()}).mp4")
         if dst.exists() and not force:
             print(f"[{i}/{len(files)}] skip (exists)  {rel}")
             skipped += 1
