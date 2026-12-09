@@ -8,9 +8,9 @@ Drop a folder on it and you get a `_Converted` folder alongside the originals, e
 
 It is not a blind re-encode. Each file is probed first:
 
-- already H.264 8-bit + AAC in MP4/MOV → remuxed only (lossless, seconds)
+- already H.264 8-bit + AAC in MP4/MOV, MKV, TS/M2TS, FLV or 3GP → remuxed only (lossless, seconds). A copy that fails or comes out a different length is thrown away and the file is re-encoded instead
 - H.264 video but the wrong audio (AC3, MP3, Opus, …) → video copied, audio re-encoded
-- anything else (HEVC, VP9, AV1, MPEG-2, WMV, DivX, 10-bit, MKV, AVI, …) → re-encoded at CRF 18
+- anything else (HEVC, VP9, AV1, MPEG-2, WMV, DivX, 10-bit, AVI, …) → re-encoded at CRF 18
 
 Originals are never touched. Subtitle and data tracks are dropped. Odd frame sizes are rounded to even so the encoder does not refuse them. Re-running skips files already converted. Two files that differ only in their extension (`clip.mkv` and `clip.avi`) come out as `clip (mkv).mp4` and `clip (avi).mp4`, so neither replaces the other.
 

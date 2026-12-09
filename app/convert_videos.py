@@ -7,11 +7,13 @@ Target format (the one combination both QuickTime and Windows play out of the bo
 
 What it does
     * Walks the folder recursively and picks up every common video extension.
-    * Probes each file with ffmpeg. If it is ALREADY H.264 8-bit + AAC in an MP4/MOV/M4V
-      container it is just remuxed (stream copy, lossless, seconds per file).
+    * Probes each file with ffmpeg. If it is ALREADY H.264 8-bit + AAC it is just
+      remuxed into MP4 (stream copy, lossless, seconds per file) - from MP4/MOV/M4V and
+      also from MKV, TS/M2TS, FLV and 3GP, which is what most "wrong container" files are.
       If only the audio is wrong, the video is copied and only the audio is re-encoded.
-      Anything else (HEVC/H.265, VP9, AV1, MPEG-2, WMV, DivX, 10-bit H.264, MKV/AVI/etc.)
-      is fully re-encoded.
+      Anything else (HEVC/H.265, VP9, AV1, MPEG-2, WMV, DivX, 10-bit H.264, AVI etc.)
+      is fully re-encoded. A copy that fails, or comes out a different length from the
+      original, is thrown away and that file is re-encoded instead.
     * Writes the result to  <folder>/_Converted/  mirroring the original sub-folders,
       always as .mp4. Originals are never touched.
     * Finds ffmpeg on PATH; if it is missing it fetches one itself (Windows: gyan.dev
@@ -49,6 +51,11 @@ VIDEO_EXTS = {
     ".mpg", ".mpeg", ".mpe", ".m2v", ".ts", ".m2ts", ".mts", ".vob", ".3gp", ".3g2",
     ".ogv", ".ogm", ".divx", ".rm", ".rmvb", ".dv", ".mxf", ".hevc", ".h264", ".264", ".265",
 }
+# Containers whose H.264 / AAC streams go into an MP4 as they are. AVI, WMV and raw
+# .h264 are left out on purpose: their timestamps are too often missing or wrong, and a
+# straight copy of those plays out of sync.
+REMUX_EXTS = {".mp4", ".m4v", ".mov", ".mkv", ".flv", ".f4v", ".ts", ".m2ts", ".mts",
+              ".3gp", ".3g2"}
 OUTPUT_DIRNAME = "_Converted"
 SCRIPT_DIR = Path(__file__).resolve().parent
 TOOLS_DIR = SCRIPT_DIR / "_ffmpeg"
@@ -137,7 +144,7 @@ def ensure_ffmpeg():
 def probe(ffmpeg: str, ffprobe, path: Path) -> dict:
     """Return {'vcodec','vprofile','pix_fmt','acodec','has_video','has_audio'}."""
     info = {"vcodec": None, "vprofile": "", "pix_fmt": "", "acodec": None,
-            "has_video": False, "has_audio": False,
+            "acodecs": [], "has_video": False, "has_audio": False,
             "duration": None, "vbitrate": None, "abitrate": None}
 
     if ffprobe:
@@ -158,9 +165,11 @@ def probe(ffmpeg: str, ffprobe, path: Path) -> dict:
                                 vprofile=str(s.get("profile", "")), pix_fmt=s.get("pix_fmt", ""),
                                 vbitrate=_num(s.get("bit_rate")))
                     info["duration"] = info["duration"] or _num(s.get("duration"))
-                elif s.get("codec_type") == "audio" and not info["has_audio"]:
-                    info.update(has_audio=True, acodec=s.get("codec_name"),
-                                abitrate=_num(s.get("bit_rate")))
+                elif s.get("codec_type") == "audio":
+                    info["acodecs"].append(s.get("codec_name"))
+                    if not info["has_audio"]:
+                        info.update(has_audio=True, acodec=s.get("codec_name"),
+                                    abitrate=_num(s.get("bit_rate")))
             # No per-stream video bitrate (common in MKV/TS): work it out from file size.
             if not info["vbitrate"] and info["duration"]:
                 total = _num(fmt.get("bit_rate")) or path.stat().st_size * 8 / info["duration"]
@@ -182,8 +191,10 @@ def probe(ffmpeg: str, ffprobe, path: Path) -> dict:
                         vprofile=(m.group(2) or ""), pix_fmt=m.group(3))
             continue
         m = re.search(r"Stream #\d+:\d+.*?: Audio: (\w+)", line)
-        if m and not info["has_audio"]:
-            info.update(has_audio=True, acodec=m.group(1).lower())
+        if m:
+            info["acodecs"].append(m.group(1).lower())
+            if not info["has_audio"]:
+                info.update(has_audio=True, acodec=m.group(1).lower())
     return info
 
 
@@ -204,8 +215,10 @@ def plan(path: Path, info: dict):
         and "4:2:2" not in info["vprofile"]
         and "4:4:4" not in info["vprofile"]
     )
-    container_ok = path.suffix.lower() in (".mp4", ".m4v", ".mov")
-    audio_ok = (not info["has_audio"]) or info["acodec"] == "aac"
+    container_ok = path.suffix.lower() in REMUX_EXTS
+    # every audio track is kept, so every one of them has to be AAC for a copy
+    audio_ok = all(c == "aac" for c in (info.get("acodecs") or [info["acodec"]])
+                   if info["has_audio"])
     return ("copy" if (video_ok and container_ok) else "encode",
             "copy" if (audio_ok and container_ok) else "encode")
 
@@ -244,8 +257,30 @@ def convert(ffmpeg: str, src: Path, dst: Path, vmode: str, amode: str, crf: int,
     if rc != 0 or not tmp.exists() or tmp.stat().st_size == 0:
         tmp.unlink(missing_ok=True)
         return False
+    if vmode == "copy" and not _same_length(ffmpeg, tmp, info.get("duration")):
+        print("      copy came out a different length from the original - not kept")
+        tmp.unlink(missing_ok=True)
+        return False
     tmp.replace(dst)
     return True
+
+
+def _same_length(ffmpeg: str, out: Path, duration) -> bool:
+    """A stream copy from a damaged or oddly timed file can finish without an error and
+    still be short, or hours long. True when the copy runs as long as the source did
+    (within 2 seconds or 2%), or when either length cannot be read."""
+    if not duration:
+        return True
+    try:
+        err = subprocess.run([ffmpeg, "-hide_banner", "-i", str(out)],
+                             capture_output=True, text=True, timeout=60).stderr
+    except (OSError, subprocess.SubprocessError):
+        return True
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", err)
+    if not m:
+        return True
+    got = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+    return abs(got - duration) <= max(2.0, duration * 0.02)
 
 
 def _hms(sec: float) -> str:
@@ -305,7 +340,10 @@ def main():
     crf = 18
     if "--crf" in args:
         i = args.index("--crf")
-        crf = int(args[i + 1])
+        try:
+            crf = int(args[i + 1])
+        except (IndexError, ValueError):
+            sys.exit("--crf needs a number after it, for example --crf 20")
         del args[i:i + 2]
     args = [a for a in args if not a.startswith("--")]
 
@@ -372,6 +410,11 @@ def main():
         t1 = time.time()
         try:
             ok = convert(ffmpeg, src, dst, vmode, amode, crf, info, preset)
+            if not ok and "copy" in (vmode, amode):
+                # the quick way did not work for this file: do it the slow way
+                print("      copying the streams failed - re-encoding instead")
+                label = "re-encode"
+                ok = convert(ffmpeg, src, dst, "encode", "encode", crf, info, preset)
         except KeyboardInterrupt:
             (dst.with_name(dst.stem + ".part.mp4")).unlink(missing_ok=True)
             sys.exit("\nStopped - partial file removed.")
