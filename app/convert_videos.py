@@ -25,7 +25,16 @@ Usage
     python convert_videos.py "<folder>" --force    redo files already in _Converted
     python convert_videos.py "<folder>" --crf 20   quality knob (lower = better/bigger, 18 default)
     python convert_videos.py "<folder>" --best     slower x264 preset (smaller file, same look)
+    python convert_videos.py "<folder>" --cpu      never use the graphics card's encoder
     python convert_videos.py                       prompts for the folder path
+
+Graphics card
+    On Windows with an NVIDIA card, re-encodes use the card's H.264 encoder (NVENC),
+    which is several times quicker than the processor. It is tried on a one-second
+    test clip first; if it is missing or fails, or fails on a file, the processor
+    (x264) is used. --best and --cpu always use the processor. On a Mac the
+    processor is used: Apple's hardware encoder was measured slower than x264 on an
+    M1, with bigger files that looked slightly worse.
 
 Size guard
     Re-encodes are capped at roughly twice the source video bitrate (H.264 needs about
@@ -225,10 +234,44 @@ def plan(path: Path, info: dict):
 
 # --------------------------------------------------------------------------- conversion
 MIN_CAP_KBPS = 600   # floor so a tiny-bitrate source still gets a watchable encode
+HW_ENCODERS = [] if IS_MAC else ["h264_nvenc"]   # tried in order; the Mac's was slower than x264
+
+
+def pick_encoder(ffmpeg: str, use_hw: bool, candidates=None) -> str:
+    """The H.264 encoder to use: a graphics card's, if this ffmpeg has one and it
+    encodes a one-second test clip here, else libx264 on the processor."""
+    if not use_hw:
+        return "libx264"
+    try:
+        listed = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True,
+                                text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "libx264"
+    for enc in (HW_ENCODERS if candidates is None else candidates):
+        if f" {enc} " not in listed:
+            continue
+        try:
+            r = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                                "-i", "testsrc2=size=640x360:rate=30:duration=1",
+                                "-c:v", enc, "-pix_fmt", "yuv420p", "-f", "null", "-"],
+                               capture_output=True, text=True, timeout=60)
+            if r.returncode == 0:
+                return enc
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return "libx264"
+
+
+def video_args(encoder: str, crf: int, preset: str) -> list:
+    if encoder == "h264_nvenc":
+        # constant quality like x264's CRF; NVENC's scale runs about one step coarser
+        return ["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr",
+                "-cq", str(max(crf + 1, 1)), "-b:v", "0", "-profile:v", "high"]
+    return ["-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-profile:v", "high"]
 
 
 def convert(ffmpeg: str, src: Path, dst: Path, vmode: str, amode: str, crf: int,
-            info: dict, preset: str) -> bool:
+            info: dict, preset: str, encoder: str = "libx264") -> bool:
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(dst.stem + ".part.mp4")
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats",
@@ -240,9 +283,8 @@ def convert(ffmpeg: str, src: Path, dst: Path, vmode: str, amode: str, crf: int,
     else:
         # No forced -level: x264 picks the right one for the resolution (4.1 is too low
         # for 1440p/4K and only produced a mislabelled file).
-        cmd += ["-c:v", "libx264", "-preset", preset, "-crf", str(crf),
-                "-profile:v", "high", "-pix_fmt", "yuv420p",
-                "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
+        cmd += video_args(encoder, crf, preset) + ["-pix_fmt", "yuv420p",
+                                                   "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"]
         if info.get("vbitrate"):
             cap = max(int(info["vbitrate"] * 2 / 1000), MIN_CAP_KBPS)
             cmd += ["-maxrate", f"{cap}k", "-bufsize", f"{cap * 2}k"]
@@ -337,6 +379,7 @@ def main():
     args = [a for a in sys.argv[1:]]
     force = "--force" in args
     preset = "slow" if "--best" in args else "veryfast"
+    use_hw = "--best" not in args and "--cpu" not in args
     crf = 18
     if "--crf" in args:
         i = args.index("--crf")
@@ -365,6 +408,7 @@ def main():
 
     ffmpeg, ffprobe = ensure_ffmpeg()
     out_root = folder / OUTPUT_DIRNAME
+    encoder = pick_encoder(ffmpeg, use_hw)
 
     files = sorted(
         p for p in folder.rglob("*")
@@ -374,7 +418,9 @@ def main():
         sys.exit(f"No video files found under {folder}")
 
     print(f"\n{len(files)} video(s) found in {folder}")
-    print(f"Output -> {out_root}\n")
+    print(f"Output -> {out_root}")
+    print("Re-encodes use " + ("the graphics card (NVIDIA NVENC)" if encoder == "h264_nvenc"
+                               else "the processor (x264)") + "\n")
 
     # Two sources that differ only in extension (clip.mkv and clip.avi) would both become
     # clip.mp4, and the second would be skipped as already done. Give each of those its own
@@ -409,12 +455,16 @@ def main():
 
         t1 = time.time()
         try:
-            ok = convert(ffmpeg, src, dst, vmode, amode, crf, info, preset)
+            ok = convert(ffmpeg, src, dst, vmode, amode, crf, info, preset, encoder)
             if not ok and "copy" in (vmode, amode):
                 # the quick way did not work for this file: do it the slow way
                 print("      copying the streams failed - re-encoding instead")
                 label = "re-encode"
-                ok = convert(ffmpeg, src, dst, "encode", "encode", crf, info, preset)
+                vmode, amode = "encode", "encode"
+                ok = convert(ffmpeg, src, dst, vmode, amode, crf, info, preset, encoder)
+            if not ok and vmode == "encode" and encoder != "libx264":
+                print("      the graphics card could not encode this file - using the processor")
+                ok = convert(ffmpeg, src, dst, vmode, amode, crf, info, preset, "libx264")
         except KeyboardInterrupt:
             (dst.with_name(dst.stem + ".part.mp4")).unlink(missing_ok=True)
             sys.exit("\nStopped - partial file removed.")

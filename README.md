@@ -27,7 +27,10 @@ python app/convert_videos.py "<folder>"
 python app/convert_videos.py "<folder>" --crf 22    # smaller files (18 default, lower = better)
 python app/convert_videos.py "<folder>" --force     # redo files already in _Converted
 python app/convert_videos.py "<folder>" --best      # slower encode: smaller file, same look
+python app/convert_videos.py "<folder>" --cpu       # never use the graphics card's encoder
 ```
+
+**Graphics card.** On Windows with an NVIDIA card, files that need re-encoding go through the card's H.264 encoder (NVENC), which is several times quicker than the processor. It is tried on a one-second test clip first, and if it is missing, fails, or fails on a particular file, the processor (x264) does the work instead, so no graphics card is needed. `--best` and `--cpu` always use the processor. On a Mac the processor is used: on an M1, Apple's hardware encoder took 38 s for four minutes of 1080p against 30-33 s for x264, with bigger files that looked slightly worse. The NVENC path has not been timed by the author yet.
 
 Needs Python 3.8+ and ffmpeg. If ffmpeg is not on the PATH the script fetches it once: on Windows the gyan.dev static build into `_ffmpeg\` next to the script; on Mac through Homebrew, falling back to a static build. No pip packages, standard library only. The Windows launcher installs Python with winget if it is missing.
 
